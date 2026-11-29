@@ -115,8 +115,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         try:
             trail.append("run_failed", error=str(e) if model_error else type(e).__name__)
             trail.close("failed")
-        except (OSError, TrailError):
-            print("Could not close the failed audit trail.", file=sys.stderr)
+        except (OSError, TrailError) as trail_error:
+            detail = f" {trail_error}" if isinstance(trail_error, TrailError) else ""
+            print(f"Could not close the failed audit trail.{detail}", file=sys.stderr)
         if model_error:
             print(f"Model call failed, no verdict produced: {e}", file=sys.stderr)
         else:

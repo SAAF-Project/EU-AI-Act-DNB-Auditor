@@ -164,6 +164,8 @@ class AuditTrail:
         self.path = path
         self._key = key
         self._prev = "0" * 64
+        self._committed_bytes = 0
+        self._append_blocked: str | None = None
         if path.exists():
             raise TrailError(f"Refusing to append to an existing trail: {path}. Use a fresh output directory.")
 
@@ -178,6 +180,8 @@ class AuditTrail:
         return cls(path, key.encode("utf-8"))
 
     def _signed_entry(self, event: str, data: dict) -> tuple[str, str]:
+        if self._append_blocked:
+            raise TrailError(self._append_blocked)
         if self._closed:
             raise TrailError("Trail is closed; no further records may be appended.")
         record = {
@@ -192,10 +196,39 @@ class AuditTrail:
         return line, mac
 
     def _write_entry(self, line: str, mac: str) -> None:
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
+        payload = (line + "\n").encode("utf-8")
+        attempted = False
+        try:
+            with self.path.open("ab", buffering=0) as fh:
+                if fh.seek(0, os.SEEK_END) != self._committed_bytes:
+                    raise TrailError("Audit trail size differs from the last complete record.")
+                attempted = True
+                if fh.write(payload) != len(payload):
+                    raise OSError("Short audit trail write.")
+                fh.flush()
+        except OSError:
+            if attempted:
+                self._restore_tail(payload)
+            raise
+        self._committed_bytes += len(payload)
         self._prev = mac
         self._count += 1
+
+    def _restore_tail(self, payload: bytes) -> None:
+        # Only remove bytes from this failed append. Keep the signed prefix intact.
+        try:
+            with self.path.open("r+b", buffering=0) as fh:
+                tail_size = fh.seek(0, os.SEEK_END) - self._committed_bytes
+                if not 0 <= tail_size <= len(payload):
+                    raise OSError("Unexpected audit trail size during append recovery.")
+                if tail_size:
+                    fh.seek(self._committed_bytes)
+                    if fh.read(tail_size) != payload[:tail_size]:
+                        raise OSError("Unexpected bytes after the audit trail prefix.")
+                    fh.truncate(self._committed_bytes)
+        except OSError as e:
+            self._append_blocked = "Could not restore the audit trail after an incomplete append; inspect the retained file."
+            raise TrailError(self._append_blocked) from e
 
     def append(self, event: str, **data) -> None:
         self._write_entry(*self._signed_entry(event, data))

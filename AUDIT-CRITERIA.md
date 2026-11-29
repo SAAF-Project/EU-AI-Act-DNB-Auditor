@@ -66,6 +66,7 @@ It takes the documentation of one AI system used by a financial institution, cla
 - Every trail ends with a `run_end` record holding the record count. A trail cut short, or one that doesn't match the head printed in the report, fails verification. *(test_trail_truncation_and_wrong_head_are_detected)*
 - An unexpected pipeline or model-response failure after opening the trail closes it with status `failed` and writes no verdict or report. *(test_unexpected_failure_is_logged_and_trail_closed, test_native_invalid_response_cli_writes_failed_trail_only)*
 - A handled output rendering or write failure leaves a failed trail when writable. No final output remains after successful cleanup. Keep the failed trail and use a fresh output directory for the next run. *(test_native_cli_failed_publication_keeps_failed_trail_and_accepts_fresh_run)*
+- If a sequential append fails after writing bytes, preserve the complete signed records before attempting failed closure. If the trail cannot be restored, preserve the retained file and disclose the failure. *(test_native_cli_recovers_short_or_uncertain_completion_append, test_native_cli_discloses_and_preserves_trail_when_partial_append_cannot_be_restored)*
 
 **CO-6**
 - Every report starts with the "AI-ASSISTED DRAFT - NOT AN AUDIT OPINION" banner and ends with an empty sign-off block.
