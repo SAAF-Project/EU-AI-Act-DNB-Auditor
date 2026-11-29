@@ -42,7 +42,8 @@ What the financial-sector layer adds on top of a generic EU AI Act check:
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt -c requirements-lock.txt     # exact, pinned versions
+# Use Python 3.12 on Linux or macOS.
+python -m pip install -r requirements.txt -c requirements-lock.txt
 
 cp .env.example .env    # then fill in ANTHROPIC_API_KEY and a generated AUDITOR_TRAIL_KEY:
                         # python -c "import secrets; print(secrets.token_urlsafe(32))"
@@ -53,9 +54,11 @@ python -m auditor verify-trail out/credit-scoring/trail.jsonl --head <head print
 
 The CLI reads `.env` itself. It only parses `KEY=VALUE` lines for its own keys and never executes the file, so you don't need to `source` it. Values already set in your environment take precedence.
 
-Without an API key you can still run `python -m auditor run samples/credit-scoring --out out/dry --dry-run`. It writes the exact prompts that would be sent and calls no model. The output is clearly labelled as not an audit result.
+Without an API key you can still run `python -m auditor run samples/credit-scoring --out out/dry --dry-run`. It writes a classification preview and an assessment example using the first three catalogue entries. Applicability is determined during a model-backed run. The output is clearly labelled as not an audit result.
 
-Options: `--model` (default `claude-opus-5-5`, or `$AUDITOR_MODEL`), `--effort low|medium|high|xhigh|max` (default `high`). The model is called with server-side refusal fallbacks enabled (`fallbacks="default"`). If a call fails or the output is truncated, the run stops with an error and produces no verdict.
+Options: `--model` (default `claude-opus-5-5`, or `$AUDITOR_MODEL`), `--effort low|medium|high|xhigh|max` (default `high`). The model is called with server-side refusal fallbacks enabled (`fallbacks="default"`). If a call fails, refuses, stops before a structured response is complete, or returns invalid output, the run stops with an error and produces no verdict.
+
+A completed response can still leave the audit **INCONCLUSIVE**. This includes unresolved classification, refused evidence files, missing or duplicate answers, and unsupported model exclusions. Draft findings already identified can accompany an inconclusive assessment.
 
 ### Input format
 
@@ -71,7 +74,9 @@ my-system/
 
 **Who writes `system.json`:** the auditor, not the auditee. Its scope fields decide which laws are tested. The report shows the scope facts and the file's hash. If the evidence shows more than `system.json` declares (for example, the documents describe a bank but `organisation_type` says otherwise), the agent raises a "Declared scope is narrower than the evidence shows" finding.
 
-**Input limits:** at most 30 documents, 400 KB per document and 1.5 MB in total. Symbolic links, and anything that resolves outside the input folder, are refused and listed in the report.
+Required manifest fields are non-empty strings and the role must be recognised. Set declared scope flags to JSON booleans. The loader refuses malformed UTF-8, duplicate manifest keys, and invalid scope field types before model use. The manifest supplies scope and may support classification. Criterion quotes must come from documents under `docs/`.
+
+**Input limits:** at most 30 evidence documents, 400 KB per document and 1.5 MB in total, plus a manifest capped at 400 KB. The loader refuses evidence symlinks, paths outside the input folder and invalid UTF-8, and lists them in the report.
 
 ### Sample
 
@@ -97,25 +102,30 @@ my-system/
 | `prompts/` | Classification and assessment prompts (SAAF Prompts pillar) |
 | `regulatory/criteria.json` | Criteria catalogue (SAAF Regulatory pillar), with sources, verification status and application dates |
 | `schemas/finding-schema.json` | Copy of the SAAF output schema |
-| `tests/` | Offline tests with a fake model, including a malicious/hallucinating one |
+| `tests/` | Offline fixture checks and real Anthropic SDK parsing via an in-process HTTP mock |
 
 ## Tests
 
 ```bash
-pip install -r requirements-dev.txt
+python -m pip install -r requirements.txt -c requirements-lock.txt
+python scripts/check_lock.py requirements-lock.txt
+python -m pip install -r requirements.txt -c requirements-lock.txt -r requirements-dev.txt -c requirements-dev-lock.txt
+python scripts/check_lock.py requirements-lock.txt requirements-dev-lock.txt
 python -m pytest -q
 ```
+
+The `test` job checks the installed runtime set and its exact pins, scans those runtime versions for known advisories, and then adds and verifies the separate test lock. The test suite and CLI preview use synthetic inputs and do not contact the model provider. Dependabot groups Pydantic with its core and httpx2 with httpcore2. Validate new versions together against the lock and the test suite.
 
 ## Observability
 
 - **`trail.jsonl`** is an append-only, HMAC-chained log of every run, including failed runs. It records:
-  - the hashes of the input documents and of `system.json`, plus any refused files;
+  - the hashes of the input documents and of `system.json`, a canonical JSON fingerprint of the criteria catalogue, and any refused files;
   - every model call (model, request id, stop reason, tokens);
   - the applicability decision and scope check;
   - the verifier's corrections, the verdict and the hashes of the outputs.
 
   Every trail ends with a `run_end` record. Its head (the last HMAC) is printed in the report. `verify-trail --head <value>` fails if a record was altered, removed or reordered, or if the end was cut off.
-- **`report.md`**: §6 lists every correction the verifier made to the model output. §4 lists every favourable conclusion for the auditor to confirm.
+- **`report.md`**: §4 displays matching evidence filenames, catalogue verification status and favourable conclusions for auditor confirmation. §6 records the verifier’s corrections.
 
 ## Security
 
@@ -131,7 +141,7 @@ Security review on 10 Nov 2026. Every fix has a regression test in `tests/test_s
 | Tampered or shortened audit trail | Keyed HMAC chain, a closing record with a record count, and the head printed in the report. |
 | Cost or availability abuse | Caps on document count and size. |
 | Secrets | `.env` is gitignored and parsed, never executed. No keys appear in logs, reports or the trail. |
-| Supply chain | Exact pins plus a lock file. Actions pinned by commit SHA. `pip-audit` runs in CI. Dependabot is on. |
+| Supply chain | Separate runtime and test locks, checked against the installed environment. CI scans exact runtime pins with `pip-audit`. Actions use commit SHAs. |
 
 **Residual risk:** the verifier proves that a quote exists, not that it supports the conclusion. Favourable conclusions therefore need auditor confirmation; the report has a checklist for this.
 
@@ -148,5 +158,5 @@ Security review on 10 Nov 2026. Every fix has a regression test in `tests/test_s
 - **Documents are sent to the Anthropic API without PII masking.** Use synthetic or redacted documents until masking exists.
 - **One system per run.** The inventory-wide monitoring and regulatory-update feed from the EU AI Act Compliance Monitor plan are not built yet.
 - **The DNB layer covers the 2019 SAFEST principles only.** Later DNB/AFM publications on AI, EBA loan-origination guidelines and the Dutch AI Act implementation act are not encoded.
-- **SAAF Guard CI check:** rules 1, 2, 3, 7 and 8 are implemented in `auditor/guard.py`. The `saaf-guard` check has not been run on this repo yet. `SAAF-Project/saaf-guard` is private, so public-repo CI cannot clone it with the default token. CI (`.github/workflows/tests.yml`) runs the offline tests and a dry run on every push.
+- **SAAF Guard coverage:** local regression tests exercise the controls documented here. The private `saaf-guard` workflow is outside this repository’s CI scope.
 - Documents must be text or Markdown. Convert PDFs first.

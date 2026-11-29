@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import get_args
 
 from . import applicability
 from .findings import build_findings
-from .guard import FENCE_RULE, AuditTrail, detect_injection, fence, is_grounded, overall_verdict, sha256_text
+from .guard import FENCE_RULE, AuditTrail, detect_injection, fence, grounded_sources, is_grounded, overall_verdict, sha256_text, unique_json_fields
 from .llm import LLM, LLMError
-from .models import Assessment, Classification, VerifiedCriterion
+from .models import Assessment, Classification, CriterionAssessment, Role, VerifiedCriterion
 
 ROOT = Path(__file__).resolve().parent.parent
 PROMPTS = ROOT / "prompts"
@@ -31,6 +33,10 @@ class AuditInput:
     documents: dict[str, str]          # name -> text (includes system.json narrative)
     system_sha256: str = ""
     skipped: list[str] = field(default_factory=list)   # files refused at load time, with reason
+
+    @property
+    def evidence(self) -> dict[str, str]:
+        return {name: text for name, text in self.documents.items() if name != "system.json"}
 
     @property
     def corpus(self) -> str:
@@ -55,6 +61,7 @@ class AuditResult:
     system_sha256: str = ""
     skipped: list[str] = field(default_factory=list)
     trail_head: str = ""
+    catalogue_sha256: str = ""
 
 
 def _safe_file(p: Path, root: Path) -> str | None:
@@ -80,16 +87,26 @@ def load_input(input_dir: Path) -> AuditInput:
     reason = _safe_file(sys_path, root)
     if reason:
         raise InputError(f"system.json refused: {reason}")
-    raw = sys_path.read_text(encoding="utf-8")
+    if sys_path.stat().st_size > MAX_DOC_BYTES:
+        raise InputError(f"system.json exceeds {MAX_DOC_BYTES} bytes.")
     try:
-        system = json.loads(raw)
-    except ValueError as e:
-        raise InputError(f"system.json is not valid JSON: {e}") from e
+        raw = sys_path.read_bytes().decode("utf-8")
+        system = json.loads(raw, object_pairs_hook=unique_json_fields)
+    except (UnicodeError, ValueError) as e:
+        raise InputError("system.json must be valid UTF-8 JSON with unique keys.") from e
     if not isinstance(system, dict):
         raise InputError("system.json must be a JSON object")
-    missing = [k for k in REQUIRED_SYSTEM_FIELDS if not system.get(k)]
-    if missing:
-        raise InputError(f"system.json is missing required fields: {missing}")
+    invalid = [k for k in REQUIRED_SYSTEM_FIELDS if not isinstance(system.get(k), str) or not system[k].strip()]
+    if invalid:
+        raise InputError(f"system.json requires non-empty strings for these fields: {invalid}")
+    if system["role"] not in get_args(Role):
+        raise InputError("system.json role must be provider, deployer, importer, distributor, or unknown.")
+    for name in ("personal_data", "automated_decisions_on_individuals"):
+        if name in system and type(system[name]) is not bool:
+            raise InputError(f"system.json {name} must be a JSON boolean.")
+    for name in ("third_party_provider", "owner"):
+        if system.get(name) is not None and not isinstance(system[name], str):
+            raise InputError(f"system.json {name} must be a string or null.")
 
     narrative = "\n".join(f"{k}: {v}" for k, v in system.items() if isinstance(v, (str, bool, int)))
     documents = {"system.json": narrative}
@@ -111,7 +128,12 @@ def load_input(input_dir: Path) -> AuditInput:
             if len(documents) > MAX_DOCS or total > MAX_TOTAL_BYTES:
                 raise InputError(f"Evidence exceeds the limits ({MAX_DOCS} documents / {MAX_TOTAL_BYTES} bytes in total); "
                                  "select the relevant documents.")
-            documents[f"docs/{p.name}"] = p.read_text(encoding="utf-8", errors="replace")
+            try:
+                text = p.read_bytes().decode("utf-8")
+            except UnicodeError:
+                skipped.append(f"docs/{p.name}: not valid UTF-8")
+                continue
+            documents[f"docs/{p.name}"] = text
     elif doc_dir.is_symlink():
         raise InputError("docs/ is a symbolic link; pass the real folder.")
     if len(documents) == 1:
@@ -127,20 +149,29 @@ def classify(inp: AuditInput, llm: LLM, trail: AuditTrail | None) -> tuple[Class
     user = "Classify this AI system. Evidence documents follow.\n\n" + inp.fenced()
     result, meta = llm.call(_prompt("classify"), user, Classification)
     notes: list[str] = []
-    for t in result.triggers:
-        if not is_grounded(t.trigger_quote, inp.documents):
-            notes.append(f"Trigger quote for {t.article} not found verbatim in the documents; treat as unsupported.")
+    grounded = [trigger for trigger in result.triggers if is_grounded(trigger.trigger_quote, inp.documents)]
+    for trigger in result.triggers:
+        if trigger not in grounded:
+            notes.append(f"Trigger quote for {trigger.article} not found in the inputs; removed as unsupported.")
+    result = result.model_copy(update={"triggers": grounded})
+    if not grounded:
+        notes.append("No grounded classification trigger was returned.")
     declared = inp.system.get("role")
     if declared and result.role != declared:
         notes.append(f"Model role '{result.role}' differs from declared role '{declared}'; declared role used.")
         result = result.model_copy(update={"role": declared})
     if not result.tiers:
         notes.append("Model returned no risk tier.")
+    if result.role == "unknown":
+        notes.append("The auditor has not confirmed the organisation role.")
+    if not result.rationale.strip():
+        notes.append("Model returned no classification rationale.")
     call = {"step": "classify", **meta.__dict__}
     if trail:
         trail.append("llm_call", **call)
         trail.append("classification", tiers=list(result.tiers), role=result.role,
-                     fria_required=result.fria_required, verifier_notes=notes)
+                     fria_required=result.fria_required, verifier_notes=notes,
+                     uncertainty_flags=result.uncertainty_flags)
     return result, notes, call
 
 
@@ -151,35 +182,57 @@ def _criteria_block(criteria: list[dict]) -> str:
 
 def verify_assessment(raw: Assessment, criteria: list[dict], corpus: str | dict[str, str]) -> list[VerifiedCriterion]:
     by_id = {c["id"]: c for c in criteria}
-    seen: dict[str, VerifiedCriterion] = {}
-    for a in raw.assessments:
-        c = by_id.get(a.criterion_id)
-        if c is None or a.criterion_id in seen:
-            continue  # unknown or duplicate id from the model: ignored
-        notes: list[str] = []
-        grounded = [q for q in a.evidence_quotes if is_grounded(q, corpus)]
-        dropped = len(a.evidence_quotes) - len(grounded)
-        if dropped:
-            notes.append(f"{dropped} quote(s) not found verbatim in the documents were removed.")
-        status = a.status
-        if status in ("met", "partially_met") and not grounded:
-            notes.append(f"Model said '{status}' without a verifiable quote; downgraded to not_evidenced.")
-            status = "not_evidenced"
-        if status == "not_applicable" and not a.gap.strip():
-            notes.append("Marked not_applicable without a reason; set to inconclusive.")
-            status = "inconclusive"
-        seen[a.criterion_id] = VerifiedCriterion(
-            criterion_id=c["id"], framework=c["framework"], reference=c["reference"], title=c["title"],
-            status=status, evidence_quotes=grounded, gap=a.gap, recommendation=a.recommendation,
-            verifier_notes=notes, applies_from=c.get("applies_from", ""),
-        )
+    entries: dict[str, list[CriterionAssessment]] = defaultdict(list)
+    unexpected_count = 0
+    for item in raw.assessments:
+        if item.criterion_id in by_id:
+            entries[item.criterion_id].append(item)
+        else:
+            unexpected_count += 1
+
+    documents = {"": corpus} if isinstance(corpus, str) else corpus
     out = []
-    for c in criteria:  # catalogue order; anything the model skipped is inconclusive, never green
-        out.append(seen.get(c["id"]) or VerifiedCriterion(
+    for c in criteria:
+        matches = entries[c["id"]]
+        notes: list[str] = []
+        sources: dict[str, list[str]] = {}
+        status = "inconclusive"
+        gap = ""
+        recommendation = ""
+        if len(matches) != 1:
+            gap = ("The model returned no assessment for this criterion." if not matches
+                   else "The model returned more than one assessment for this criterion.")
+            notes.append(gap)
+            recommendation = "Assess manually or re-run."
+        else:
+            item = matches[0]
+            status, gap, recommendation = item.status, item.gap, item.recommendation
+            for quote in item.evidence_quotes:
+                if names := grounded_sources(quote, documents):
+                    sources[quote] = [name for name in names if name]
+            if any(quote not in sources for quote in item.evidence_quotes):
+                notes.append("Quote(s) without a match in one evidence document were removed.")
+            if status in {"met", "partially_met", "not_met"} and not sources:
+                notes.append(f"Model said '{status}' without a grounded quote; set to not_evidenced.")
+                status = "not_evidenced"
+                gap = "The submitted evidence did not substantiate the model's assessment."
+                recommendation = "Obtain evidence and re-assess the criterion."
+            if status == "not_applicable" and (not gap.strip() or not sources):
+                notes.append("Exclusion without a grounded quote and a stated reason; set to inconclusive.")
+                status = "inconclusive"
+                gap = "The model did not substantiate why the selected criterion is inapplicable."
+                recommendation = "Confirm applicability with the auditor."
+        if unexpected_count:
+            notes.append(f"{unexpected_count} unexpected criterion response(s) in batch; check assessment coverage.")
+            if status in {"met", "not_applicable"}:
+                status = "inconclusive"
+                gap = "A favourable assessment was withheld because the batch contained unrequested criteria."
+                recommendation = "Assess manually or re-run."
+        out.append(VerifiedCriterion(
             criterion_id=c["id"], framework=c["framework"], reference=c["reference"], title=c["title"],
-            status="inconclusive", evidence_quotes=[], gap="The model returned no assessment for this criterion.",
-            recommendation="Assess manually or re-run.", verifier_notes=["Missing from model output."],
-            applies_from=c.get("applies_from", ""),
+            status=status, evidence_quotes=list(sources), evidence_sources=sources, gap=gap,
+            recommendation=recommendation, verifier_notes=notes, applies_from=c.get("applies_from", ""),
+            verification_status=c.get("verification_status", ""),
         ))
     return out
 
@@ -188,13 +241,14 @@ def assess(inp: AuditInput, criteria: list[dict], llm: LLM, trail: AuditTrail | 
     verified: list[VerifiedCriterion] = []
     calls: list[dict] = []
     fenced = inp.fenced()
+    evidence = inp.evidence
     for i in range(0, len(criteria), BATCH):
         batch = criteria[i:i + BATCH]
         user = _criteria_block(batch) + "\n\nEvidence documents:\n\n" + fenced
         raw, meta = llm.call(_prompt("assess"), user, Assessment)
         call = {"step": f"assess[{i // BATCH + 1}]", **meta.__dict__}
         calls.append(call)
-        part = verify_assessment(raw, batch, inp.documents)
+        part = verify_assessment(raw, batch, evidence)
         verified.extend(part)
         if trail:
             trail.append("llm_call", **call)
@@ -248,7 +302,7 @@ def scope_check(system: dict, classification: Classification, fs: set[str]) -> V
         "financial_institution": "financial_institution" in fs,
         "personal_data": bool(system.get("personal_data")),
         "automated_decisions_on_individuals": bool(system.get("automated_decisions_on_individuals")),
-        "third_party_provider": bool(system.get("third_party_provider")),
+        "third_party_provider": bool((system.get("third_party_provider") or "").strip()),
     }
     gaps = [label for key, attr, label in _SCOPE_CHECKS
             if getattr(classification, attr) and not declared[key]]
@@ -269,13 +323,14 @@ def scope_check(system: dict, classification: Classification, fs: set[str]) -> V
 def run(input_dir: Path, llm: LLM, trail: AuditTrail | None = None) -> AuditResult:
     inp = load_input(input_dir)
     integrity = injection_check(inp)
+    catalogue = applicability.load_catalogue()
+    catalogue_sha256 = sha256_text(json.dumps(catalogue, sort_keys=True, ensure_ascii=False))
     if trail:
         trail.append("run_start", system_id=inp.system["id"], system_json_sha256=inp.system_sha256,
                      documents={n: sha256_text(t) for n, t in inp.documents.items()},
-                     skipped_files=inp.skipped)
+                     skipped_files=inp.skipped, catalogue_sha256=catalogue_sha256)
         trail.append("evidence_integrity", injection_passages=len(integrity.evidence_quotes) if integrity else 0)
     classification, cnotes, ccall = classify(inp, llm, trail)
-    catalogue = applicability.load_catalogue()
     fs = applicability.facts(inp.system, classification)
     criteria, notes = applicability.select(catalogue, fs)
     scope = scope_check(inp.system, classification, fs)
@@ -289,7 +344,7 @@ def run(input_dir: Path, llm: LLM, trail: AuditTrail | None = None) -> AuditResu
     if integrity:
         verified.insert(0, integrity)
     statuses = [v.status for v in verified]
-    if not classification.tiers:
+    if cnotes or classification.uncertainty_flags or inp.skipped or not criteria:
         statuses.append("inconclusive")
     verdict = overall_verdict(statuses)
     findings = build_findings(verified, inp.system.get("owner", ""))
@@ -300,6 +355,7 @@ def run(input_dir: Path, llm: LLM, trail: AuditTrail | None = None) -> AuditResu
         criteria=verified, notes=notes, findings=findings, verdict=verdict,
         documents=inp.documents, calls=[ccall, *calls],
         scope_facts=sorted(fs), system_sha256=inp.system_sha256, skipped=inp.skipped,
+        catalogue_sha256=catalogue_sha256,
     )
 
 

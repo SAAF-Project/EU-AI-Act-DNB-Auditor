@@ -11,7 +11,7 @@ import re
 from datetime import date
 
 from .findings import is_readiness_gap
-from .guard import sha256_text
+from .guard import grounded_sources, sha256_text
 from .pipeline import AuditResult
 
 BANNER = (
@@ -59,14 +59,15 @@ def render(r: AuditResult) -> str:
         f"| Third-party provider | {cell(s.get('third_party_provider') or '-')} |",
         f"| Scope facts used to select laws | {cell(', '.join(r.scope_facts))} |",
         f"| system.json SHA-256 | `{r.system_sha256}` |",
+        f"| Catalogue SHA-256 (canonical JSON) | `{r.catalogue_sha256}` |",
         "",
-        "> The scope facts above come from system.json and decide which laws are tested. "
+        "> Scope facts come from system.json and the model classification. "
         "The auditor, not the auditee, must confirm them.",
         "",
         "Evidence examined (SHA-256):",
         "",
     ]
-    lines += [f"- {cell(name)} - `{sha256_text(text)[:16]}...`" for name, text in r.documents.items()]
+    lines += [f"- {cell(name)} - `{sha256_text(text)}`" for name, text in r.documents.items() if name != "system.json"]
     if r.skipped:
         lines += ["", "**Files refused at load time (not examined):**", ""] + [f"- {cell(x)}" for x in r.skipped]
     lines += [
@@ -82,8 +83,10 @@ def render(r: AuditResult) -> str:
         "",
     ]
     if c.triggers:
-        lines += ["| Article | Trigger (quoted from evidence) |", "|---|---|"]
-        lines += [f"| {cell(t.article)} | \"{cell(t.trigger_quote)}\" |" for t in c.triggers]
+        lines += ["| Article | Trigger | Matching inputs |", "|---|---|---|"]
+        for trigger in c.triggers:
+            sources = grounded_sources(trigger.trigger_quote, r.documents)
+            lines.append(f'| {cell(trigger.article)} | "{cell(trigger.trigger_quote)}" | {cell(", ".join(sources))} |')
         lines.append("")
     flags = list(c.uncertainty_flags) + r.classification_notes
     if flags:
@@ -103,11 +106,17 @@ def render(r: AuditResult) -> str:
     ]
     today = date.today()
     for v in r.criteria:
-        ev = "<br>".join(f"\"{cell(q)}\"" for q in v.evidence_quotes[:2]) or "-"
+        ev = "<br>".join(
+            f'"{cell(quote)}"' + (f' ({cell(", ".join(v.evidence_sources[quote]))})' if v.evidence_sources.get(quote) else "")
+            for quote in v.evidence_quotes[:2]
+        ) or "-"
         status = f"**{STATUS_ICON[v.status]}**"
         if is_readiness_gap(v, today):
             status += f"<br>*applies from {cell(v.applies_from)}*"
-        lines.append(f"| {cell(v.criterion_id)} | {cell(v.reference)} | {cell(v.title)} | {status} | {ev} | {cell(v.gap) or '-'} |")
+        reference = cell(v.reference)
+        if v.verification_status:
+            reference += f" ({cell(v.verification_status)})"
+        lines.append(f"| {cell(v.criterion_id)} | {reference} | {cell(v.title)} | {status} | {ev} | {cell(v.gap) or '-'} |")
     lines.append("")
 
     favourable = [v for v in r.criteria if v.status in ("met", "not_applicable")]

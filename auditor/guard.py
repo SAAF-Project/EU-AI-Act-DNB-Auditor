@@ -100,21 +100,29 @@ def _fragments_in(fragments: list[str], hay: str) -> bool:
     return False
 
 
-def is_grounded(quote: str, source: str | dict[str, str]) -> bool:
-    """True when `quote` occurs verbatim in ONE source document (whitespace/typography-insensitive).
-
-    `source` is a single text or a {name: text} mapping; with a mapping, a quote cannot be stitched
-    together from different documents. A quote may be shortened with "..."; the fragments must then
-    appear in order and close together. Very short quotes are rejected because they prove nothing.
-    """
+def grounded_sources(quote: str, documents: dict[str, str]) -> list[str]:
+    """Names of documents containing all the quote fragments in order and near each other."""
     q = normalise(quote).strip('"\' ')
     if len(q) < MIN_QUOTE_CHARS:
-        return False
+        return []
     fragments = [f.strip() for f in re.split(r"\.\.\.|…", q) if f.strip()]
     if not fragments or any(len(f) < MIN_FRAGMENT_CHARS for f in fragments):
-        return False
-    texts = [source] if isinstance(source, str) else list(source.values())
-    return any(_fragments_in(fragments, normalise(t)) for t in texts)
+        return []
+    return [name for name, text in documents.items() if _fragments_in(fragments, normalise(text))]
+
+
+def is_grounded(quote: str, source: str | dict[str, str]) -> bool:
+    """True when the quote occurs in one source, ignoring whitespace and typography."""
+    return bool(grounded_sources(quote, {"": source} if isinstance(source, str) else source))
+
+
+def unique_json_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields: dict[str, object] = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("Duplicate JSON field.")
+        fields[key] = value
+    return fields
 
 
 # ---- Rule 2: never green on doubt --------------------------------------------

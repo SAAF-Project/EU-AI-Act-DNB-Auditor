@@ -1,0 +1,6 @@
+# Additional test pins. Install with the runtime requirements and both constraint files.
+iniconfig==2.3.1
+packaging==26.3
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.2.0

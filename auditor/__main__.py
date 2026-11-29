@@ -39,7 +39,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     out = _out_dir(args.out)
 
     if args.dry_run:
-        catalogue = applicability.load_catalogue()
+        try:
+            catalogue = applicability.load_catalogue()
+        except applicability.CatalogueError as e:
+            print(f"Catalogue error: {e}", file=sys.stderr)
+            return 2
         (out / "DRY-RUN-classify-prompt.txt").write_text(
             _prompt("classify") + "\n\n---USER---\n\n" + inp.fenced(), encoding="utf-8")
         (out / "DRY-RUN-assess-prompt-sample.txt").write_text(
@@ -47,7 +51,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             + "\n\nEvidence documents:\n\n" + inp.fenced(), encoding="utf-8")
         (out / "DRY-RUN-README.txt").write_text(
             "DRY RUN - NO MODEL WAS CALLED. THESE FILES ARE NOT AN AUDIT RESULT.\n"
-            f"Input: {input_dir} ({len(inp.documents)} documents)\n", encoding="utf-8")
+            f"Input: {input_dir} ({len(inp.evidence)} evidence documents, {len(inp.skipped)} refused)\n", encoding="utf-8")
         print(f"DRY RUN: wrote prompts to {out}. No model call, no verdict.")
         return 0
 
@@ -64,6 +68,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         assessment_json = json.dumps({
             "system": result.system,
             "system_json_sha256": result.system_sha256,
+            "catalogue_sha256": result.catalogue_sha256,
             "verdict": result.verdict,
             "scope_facts": result.scope_facts,
             "skipped_files": result.skipped,
@@ -86,11 +91,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 1
     except Exception as e:  # every failure is logged in the trail; no partial verdict is produced
         try:
-            trail.append("run_failed", error=f"{type(e).__name__}: {e}"[:500])
+            trail.append("run_failed", error=type(e).__name__)
             trail.close("failed")
         except TrailError:
             pass
-        print(f"Run failed, no verdict produced: {type(e).__name__}: {e}", file=sys.stderr)
+        print(f"Run failed, no verdict produced ({type(e).__name__}).", file=sys.stderr)
         return 1
     print(f"{result.verdict} - {len(result.findings)} draft finding(s). Report: {out / 'report.md'}")
     print(f"Audit trail head: {result.trail_head}")

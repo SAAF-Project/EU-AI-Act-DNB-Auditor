@@ -5,6 +5,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      pydantic-compatibility:
+        patterns: ["pydantic", "pydantic-core", "pydantic_core"]
+      http-compatibility:
+        patterns: ["httpx2", "httpcore2"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
