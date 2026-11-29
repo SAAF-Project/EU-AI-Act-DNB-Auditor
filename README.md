@@ -6,7 +6,7 @@ Built at SAAF Hackathon #10 (Mollie, 10 November 2026) for **Track 3a, Complianc
 
 What it is judged against: [`AUDIT-CRITERIA.md`](AUDIT-CRITERIA.md). Where it sits in SAAF: [`agent.yaml`](agent.yaml).
 
-## How it works
+## What it does
 
 ```
 system.json + docs/*.md            (auditee evidence, treated as untrusted data)
@@ -115,6 +115,8 @@ python -m pytest -q
 ```
 
 The `test` job checks the installed runtime set and its exact pins, scans those runtime versions for known advisories, and then adds and verifies the separate test lock. The test suite and CLI preview use synthetic inputs and do not contact the model provider. Dependabot groups Pydantic with its core and httpx2 with httpcore2. Validate new versions together against the lock and the test suite.
+
+For a pull request, the `test` job records and checks GitHub's tested merge revision and its base and contribution parents. The separate SAAF standards job checks the contribution revision against shared repository conventions. It reports outstanding licence and CODEOWNERS requirements. Customs examines changed prompt and agent files in its configured scope using policy from the base commit. These checks cover repository conventions and selected contribution patterns. Auditor sign-off, model behaviour, and legal compliance remain outside their scope.
 
 ## Observability
 

@@ -10,10 +10,39 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      TARGET_SHA: ${{ github.sha }}
+      PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ env.TARGET_SHA }}
           persist-credentials: false
+      - name: Verify test source revision
+        run: |
+          if [[ ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ||
+                "$(git rev-parse HEAD)" != "$TARGET_SHA" ]]; then
+            echo "Test checkout does not match the event revision." >&2
+            exit 2
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            parents="$(git cat-file commit HEAD | sed -n '/^$/q; s/^parent //p')"
+            if [[ ! "$GITHUB_REF" =~ ^refs/pull/[0-9]+/merge$ ||
+                  ! "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ||
+                  ! "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ||
+                  "$parents" != "$PR_BASE_SHA"$'\n'"$PR_HEAD_SHA" ]]; then
+              echo "Test merge parents do not match the event base and head." >&2
+              exit 2
+            fi
+            printf 'Testing pull request merge %s, base %s, contribution %s, tree %s\n' \
+              "$TARGET_SHA" "$PR_BASE_SHA" "$PR_HEAD_SHA" "$(git rev-parse HEAD^{tree})"
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            printf 'Testing pushed revision %s, tree %s\n' "$TARGET_SHA" "$(git rev-parse HEAD^{tree})"
+          else
+            echo "Unexpected event for the test job." >&2
+            exit 2
+          fi
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
