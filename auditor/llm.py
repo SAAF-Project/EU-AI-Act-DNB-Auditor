@@ -17,6 +17,7 @@ from .guard import unique_json_fields
 T = TypeVar("T", bound=BaseModel)
 
 DEFAULT_MODEL = "claude-opus-5-5"
+RESPONSE_BLOCK_TYPES = {"text", "thinking", "redacted_thinking", "fallback"}
 
 
 class LLMError(RuntimeError):
@@ -81,8 +82,11 @@ class ClaudeLLM:
             raise LLMError("Output truncated at max_tokens; no verdict produced.")
         if stop != "end_turn":
             raise LLMError("Model did not complete a structured response.")
+        content = resp.content
+        if any(block.type not in RESPONSE_BLOCK_TYPES for block in content):
+            raise LLMError("Unexpected model response content for a tool-free request.")
         parsed = getattr(resp, "parsed_output", None)
-        text_blocks = [block for block in getattr(resp, "content", ()) if getattr(block, "type", None) == "text"]
+        text_blocks = [block for block in content if block.type == "text"]
         if len(text_blocks) != 1 or not isinstance(parsed, schema):
             raise LLMError("Model output did not match the expected schema.")
         try:

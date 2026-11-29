@@ -13,6 +13,7 @@ import json
 import os
 import re
 import unicodedata
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -176,7 +177,9 @@ class AuditTrail:
             )
         return cls(path, key.encode("utf-8"))
 
-    def append(self, event: str, **data) -> None:
+    def _signed_entry(self, event: str, data: dict) -> tuple[str, str]:
+        if self._closed:
+            raise TrailError("Trail is closed; no further records may be appended.")
         record = {
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "event": event,
@@ -185,25 +188,29 @@ class AuditTrail:
         }
         body = json.dumps(record, sort_keys=True, ensure_ascii=False)
         mac = hmac.new(self._key, body.encode("utf-8"), hashlib.sha256).hexdigest()
-        if self._closed:
-            raise TrailError("Trail is closed; no further records may be appended.")
+        line = json.dumps({"record": record, "mac": mac}, sort_keys=True, ensure_ascii=False)
+        return line, mac
+
+    def _write_entry(self, line: str, mac: str) -> None:
         with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"record": record, "mac": mac}, sort_keys=True, ensure_ascii=False) + "\n")
+            fh.write(line + "\n")
         self._prev = mac
         self._count += 1
+
+    def append(self, event: str, **data) -> None:
+        self._write_entry(*self._signed_entry(event, data))
 
     _closed = False
     _count = 0
 
-    def close(self, status: str) -> str:
-        """Write the final record (with the record count) and return the trail head MAC.
-
-        Print the head in the report: deleting records from the end then no longer matches it,
-        and a trail without a closing record fails verification.
-        """
-        self.append("run_end", status=status, records_before_end=self._count)
+    def close(self, status: str, *, before_write: Callable[[str], None] | None = None) -> str:
+        """Close the trail. Let the CLI write the report with the pending head before committing it."""
+        line, mac = self._signed_entry("run_end", {"status": status, "records_before_end": self._count})
+        if before_write is not None:
+            before_write(mac)
+        self._write_entry(line, mac)
         self._closed = True
-        return self._prev
+        return mac
 
     @property
     def head(self) -> str:

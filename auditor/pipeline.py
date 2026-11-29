@@ -149,10 +149,15 @@ def classify(inp: AuditInput, llm: LLM, trail: AuditTrail | None) -> tuple[Class
     user = "Classify this AI system. Evidence documents follow.\n\n" + inp.fenced()
     result, meta = llm.call(_prompt("classify"), user, Classification)
     notes: list[str] = []
-    grounded = [trigger for trigger in result.triggers if is_grounded(trigger.trigger_quote, inp.documents)]
+    grounded = []
     for trigger in result.triggers:
-        if trigger not in grounded:
-            notes.append(f"Trigger quote for {trigger.article} not found in the inputs; removed as unsupported.")
+        article = trigger.article.strip()
+        if not article:
+            notes.append("Classification trigger lacked an article label; removed as unsupported.")
+        elif not is_grounded(trigger.trigger_quote, inp.documents):
+            notes.append(f"Trigger quote for {article} not found in the inputs; removed as unsupported.")
+        else:
+            grounded.append(trigger.model_copy(update={"article": article}))
     result = result.model_copy(update={"triggers": grounded})
     if not grounded:
         notes.append("No grounded classification trigger was returned.")

@@ -11,11 +11,12 @@ import json
 import os
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from . import applicability
 from .guard import AuditTrail, TrailError, sha256_text, verify_trail
 from .llm import LLMError
-from .pipeline import InputError, load_input, run, _criteria_block, _prompt
+from .pipeline import AuditResult, InputError, load_input, run, _criteria_block, _prompt
 from .report import render
 
 
@@ -27,6 +28,34 @@ def _out_dir(path: str) -> Path:
         raise SystemExit(f"Output directory {out} is not empty; choose a new one (results are never overwritten).")
     out.mkdir(parents=True, exist_ok=True)
     return out
+
+
+def _publish_result(out: Path, trail: AuditTrail, result: AuditResult, outputs: dict[str, str]) -> None:
+    published: list[Path] = []
+
+    def publish(head: str) -> None:
+        result.trail_head = head
+        files = {**outputs, "report.md": render(result)}
+        with TemporaryDirectory(prefix=".pending-", dir=out) as directory:
+            staging = Path(directory)
+            for name, text in files.items():
+                (staging / name).write_text(text, encoding="utf-8")
+            for name in files:
+                destination = out / name
+                if destination.exists() or destination.is_symlink():
+                    raise FileExistsError(name)
+                (staging / name).replace(destination)
+                published.append(destination)
+
+    try:
+        trail.close("completed", before_write=publish)
+    except Exception:
+        for path in reversed(published):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                print(f"Could not remove unfinished output {path.name}.", file=sys.stderr)
+        raise
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -78,24 +107,20 @@ def cmd_run(args: argparse.Namespace) -> int:
             "financial_sector_notes": result.notes,
             "calls": result.calls,
         }, indent=2, ensure_ascii=False)
-        (out / "findings.json").write_text(findings_json, encoding="utf-8")
-        (out / "assessment.json").write_text(assessment_json, encoding="utf-8")
         trail.append("outputs", findings_json_sha256=sha256_text(findings_json),
                      assessment_json_sha256=sha256_text(assessment_json))
-        result.trail_head = trail.close("completed")
-        (out / "report.md").write_text(render(result), encoding="utf-8")
-    except LLMError as e:
-        trail.append("run_failed", error=str(e))
-        trail.close("failed")
-        print(f"Model call failed, no verdict produced: {e}", file=sys.stderr)
-        return 1
-    except Exception as e:  # every failure is logged in the trail; no partial verdict is produced
+        _publish_result(out, trail, result, {"findings.json": findings_json, "assessment.json": assessment_json})
+    except Exception as e:
+        model_error = isinstance(e, LLMError)
         try:
-            trail.append("run_failed", error=type(e).__name__)
+            trail.append("run_failed", error=str(e) if model_error else type(e).__name__)
             trail.close("failed")
-        except TrailError:
-            pass
-        print(f"Run failed, no verdict produced ({type(e).__name__}).", file=sys.stderr)
+        except (OSError, TrailError):
+            print("Could not close the failed audit trail.", file=sys.stderr)
+        if model_error:
+            print(f"Model call failed, no verdict produced: {e}", file=sys.stderr)
+        else:
+            print(f"Run failed, no verdict produced ({type(e).__name__}).", file=sys.stderr)
         return 1
     print(f"{result.verdict} - {len(result.findings)} draft finding(s). Report: {out / 'report.md'}")
     print(f"Audit trail head: {result.trail_head}")

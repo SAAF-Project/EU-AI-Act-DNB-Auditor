@@ -30,7 +30,7 @@ It takes the documentation of one AI system used by a financial institution, cla
 **CO-1**
 - Given a model answer whose quote does not appear verbatim in the documents, the quote is removed and the verifier note says so. *(test_paraphrase_is_not_grounded, test_met_without_grounded_quote_is_downgraded)*
 - Given a "met", "partially met" or "not met" status without a matching evidence quote, the status is downgraded to `not_evidenced`. Evidence filenames are preserved for matched quotes. *(test_met_without_grounded_quote_is_downgraded, test_exclusion_and_failure_require_grounding, test_documented_clear_draft_and_provenance)*
-- Given an unsupported classification trigger quote, remove it, record the verifier note and make the overall draft inconclusive. *(test_classification_uncertainty_prevents_green)*
+- Given a trigger with no article label or with an unsupported quote, remove it, record the verifier note and make the overall draft inconclusive. *(test_classification_uncertainty_prevents_green, test_native_cli_blank_article_remains_inconclusive)*
 - Given a "..." quote whose parts come from different documents, or lie more than 300 characters apart, the quote is rejected. *(test_quote_cannot_be_stitched_across_documents, test_quote_fragments_must_be_close_together, test_verify_assessment_rejects_cross_document_quote)*
 - Every favourable conclusion (met / not applicable) is listed in the report with its evidence, for the auditor to confirm. *(test_met_conclusions_are_listed_for_confirmation)*
 
@@ -38,6 +38,7 @@ It takes the documentation of one AI system used by a financial institution, cla
 - Given an empty, unknown or inconclusive set of statuses, the overall result is `INCONCLUSIVE`. *(test_overall_verdict)*
 - Given a missing or duplicate answer for a requested criterion, mark that criterion inconclusive. Unexpected IDs block favourable answers in their batch. A model exclusion requires a matching quote and a reason. *(test_skipped_criterion_becomes_inconclusive_and_unknown_ids_ignored, test_duplicate_and_unexpected_responses_cannot_be_favourable, test_exclusion_and_failure_require_grounding)*
 - Given an API error, refusal, incomplete stop or invalid native structured output, fail the run without a verdict. *(test_native_malformed_or_unfinished_response_fails_closed, test_native_http_failure_hides_provider_body, test_native_invalid_response_cli_writes_failed_trail_only)*
+- Given an unsolicited action block mixed with valid structured text, stop the tool-free run. Recognised thinking and fallback metadata may accompany the one structured text block. *(test_native_cli_unsolicited_tool_and_valid_text_fail_without_outputs, test_native_cli_valid_response_and_information_blocks_publish_draft)*
 - Given unresolved classification or evidence refused at load time, the overall draft is inconclusive. Findings already identified remain visible. *(test_classification_uncertainty_prevents_green, test_refused_document_prevents_green)*
 - The best possible result reads "NO GAPS DETECTED - requires auditor review", never "compliant".
 
@@ -64,6 +65,7 @@ It takes the documentation of one AI system used by a financial institution, cla
 - The trail records the SHA-256 of every input document, `system.json` and the outputs, and the request id of every model call.
 - Every trail ends with a `run_end` record holding the record count. A trail cut short, or one that doesn't match the head printed in the report, fails verification. *(test_trail_truncation_and_wrong_head_are_detected)*
 - An unexpected pipeline or model-response failure after opening the trail closes it with status `failed` and writes no verdict or report. *(test_unexpected_failure_is_logged_and_trail_closed, test_native_invalid_response_cli_writes_failed_trail_only)*
+- A handled output rendering or write failure leaves a failed trail when writable. No final output remains after successful cleanup. Keep the failed trail and use a fresh output directory for the next run. *(test_native_cli_failed_publication_keeps_failed_trail_and_accepts_fresh_run)*
 
 **CO-6**
 - Every report starts with the "AI-ASSISTED DRAFT - NOT AN AUDIT OPINION" banner and ends with an empty sign-off block.
