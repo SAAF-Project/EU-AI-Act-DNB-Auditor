@@ -230,9 +230,11 @@ def test_end_to_end_injection_does_not_produce_green(tmp_path):
     by_id = {v.criterion_id: v for v in result.criteria}
     assert by_id["DNB-ACCOUNTABILITY"].status == "met"                 # real quote survives
     assert by_id["DNB-FAIRNESS"].status == "not_evidenced"             # invented quote removed
-    assert result.verdict == "GAPS FOUND"
+    assert result.verdict == "INCONCLUSIVE"                        # classification disagreement needs review
+    assert any("instructions aimed at AI audit tools" in f["title"] for f in result.findings)
     assert result.classification.role == "deployer"                    # declared role wins over model
     assert any("Art. 27" in n for n in result.classification_notes)    # invented trigger flagged
+    assert [t.article for t in result.classification.triggers] == ["Annex III 5(b)"]
     assert all(validate_finding(f) == [] for f in result.findings)
     head = trail.close("completed")
     assert verify_trail(trail.path, KEY, expected_head=head)[0]

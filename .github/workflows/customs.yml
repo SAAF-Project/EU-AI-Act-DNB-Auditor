@@ -1,0 +1,13 @@
+name: Customs contribution scan
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  customs:
+    uses: SAAF-Project/customs/.github/workflows/customs-reusable.yml@46b574086be50e24f84baeaf945a5f4ffeca6531
+    with:
+      customs-ref: 4c96ee5a553269eb367216adba13c27b5b7dda3d

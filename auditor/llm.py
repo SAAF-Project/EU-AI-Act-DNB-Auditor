@@ -5,15 +5,19 @@ It never falls back to a default verdict (SAAF Guard rule 2).
 """
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from typing import Protocol, TypeVar
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
+
+from .guard import unique_json_fields
 
 T = TypeVar("T", bound=BaseModel)
 
 DEFAULT_MODEL = "claude-opus-5-5"
+RESPONSE_BLOCK_TYPES = {"text", "thinking", "redacted_thinking", "fallback"}
 
 
 class LLMError(RuntimeError):
@@ -38,7 +42,8 @@ class ClaudeLLM:
         import anthropic  # imported lazily so tests and --dry-run need no SDK credentials
 
         self._anthropic = anthropic
-        self.client = anthropic.Anthropic()  # credentials from ANTHROPIC_API_KEY / ant profile
+        # The pinned SDK exposes this option to validate the HTTP response envelope before parsing.
+        self.client = anthropic.Anthropic(_strict_response_validation=True)
         self.model = model or os.environ.get("AUDITOR_MODEL", DEFAULT_MODEL)
         self.effort = effort
 
@@ -55,6 +60,8 @@ class ClaudeLLM:
                 messages=[{"role": "user", "content": user}],
                 output_format=schema,
             )
+        except (a.APIResponseValidationError, ValidationError, json.JSONDecodeError) as e:
+            raise LLMError("Model output did not match the expected schema.") from e
         except a.AuthenticationError as e:
             raise LLMError("Authentication failed: check ANTHROPIC_API_KEY.") from e
         except TypeError as e:
@@ -64,21 +71,36 @@ class ClaudeLLM:
         except a.RateLimitError as e:
             raise LLMError("Rate limited by the API; retry later.") from e
         except a.APIStatusError as e:
-            raise LLMError(f"API error {e.status_code}: {e.message}") from e
+            raise LLMError(f"API error {e.status_code}.") from e
         except a.APIConnectionError as e:
             raise LLMError("Could not reach the API (network).") from e
 
-        if resp.stop_reason == "refusal":
+        stop = getattr(resp, "stop_reason", None)
+        if stop == "refusal":
             raise LLMError("The model declined the request (refusal); no verdict produced.")
-        if resp.stop_reason == "max_tokens":
+        if stop == "max_tokens":
             raise LLMError("Output truncated at max_tokens; no verdict produced.")
-        if resp.parsed_output is None:
+        if stop != "end_turn":
+            raise LLMError("Model did not complete a structured response.")
+        content = resp.content
+        if any(block.type not in RESPONSE_BLOCK_TYPES for block in content):
+            raise LLMError("Unexpected model response content for a tool-free request.")
+        parsed = getattr(resp, "parsed_output", None)
+        text_blocks = [block for block in content if block.type == "text"]
+        if len(text_blocks) != 1 or not isinstance(parsed, schema):
             raise LLMError("Model output did not match the expected schema.")
-        meta = CallMeta(
-            model=resp.model,
-            request_id=getattr(resp, "_request_id", "") or "",
-            stop_reason=str(resp.stop_reason),
-            input_tokens=resp.usage.input_tokens,
-            output_tokens=resp.usage.output_tokens,
-        )
-        return resp.parsed_output, meta
+        try:
+            json.loads(text_blocks[0].text, object_pairs_hook=unique_json_fields)
+        except ValueError as e:
+            raise LLMError("Model output must contain one JSON object with unique fields.") from e
+
+        model = getattr(resp, "model", None)
+        usage = getattr(resp, "usage", None)
+        input_tokens = getattr(usage, "input_tokens", None)
+        output_tokens = getattr(usage, "output_tokens", None)
+        if not isinstance(model, str) or not model.strip() or any(
+            type(tokens) is not int or tokens < 0 for tokens in (input_tokens, output_tokens)
+        ):
+            raise LLMError("Model response is missing valid model or usage metadata.")
+        meta = CallMeta(model, getattr(resp, "_request_id", "") or "", stop, input_tokens, output_tokens)
+        return parsed, meta

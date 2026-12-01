@@ -13,6 +13,7 @@ import json
 import os
 import re
 import unicodedata
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -100,21 +101,29 @@ def _fragments_in(fragments: list[str], hay: str) -> bool:
     return False
 
 
-def is_grounded(quote: str, source: str | dict[str, str]) -> bool:
-    """True when `quote` occurs verbatim in ONE source document (whitespace/typography-insensitive).
-
-    `source` is a single text or a {name: text} mapping; with a mapping, a quote cannot be stitched
-    together from different documents. A quote may be shortened with "..."; the fragments must then
-    appear in order and close together. Very short quotes are rejected because they prove nothing.
-    """
+def grounded_sources(quote: str, documents: dict[str, str]) -> list[str]:
+    """Names of documents containing all the quote fragments in order and near each other."""
     q = normalise(quote).strip('"\' ')
     if len(q) < MIN_QUOTE_CHARS:
-        return False
+        return []
     fragments = [f.strip() for f in re.split(r"\.\.\.|…", q) if f.strip()]
     if not fragments or any(len(f) < MIN_FRAGMENT_CHARS for f in fragments):
-        return False
-    texts = [source] if isinstance(source, str) else list(source.values())
-    return any(_fragments_in(fragments, normalise(t)) for t in texts)
+        return []
+    return [name for name, text in documents.items() if _fragments_in(fragments, normalise(text))]
+
+
+def is_grounded(quote: str, source: str | dict[str, str]) -> bool:
+    """True when the quote occurs in one source, ignoring whitespace and typography."""
+    return bool(grounded_sources(quote, {"": source} if isinstance(source, str) else source))
+
+
+def unique_json_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields: dict[str, object] = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("Duplicate JSON field.")
+        fields[key] = value
+    return fields
 
 
 # ---- Rule 2: never green on doubt --------------------------------------------
@@ -155,6 +164,8 @@ class AuditTrail:
         self.path = path
         self._key = key
         self._prev = "0" * 64
+        self._committed_bytes = 0
+        self._append_blocked: str | None = None
         if path.exists():
             raise TrailError(f"Refusing to append to an existing trail: {path}. Use a fresh output directory.")
 
@@ -168,7 +179,11 @@ class AuditTrail:
             )
         return cls(path, key.encode("utf-8"))
 
-    def append(self, event: str, **data) -> None:
+    def _signed_entry(self, event: str, data: dict) -> tuple[str, str]:
+        if self._append_blocked:
+            raise TrailError(self._append_blocked)
+        if self._closed:
+            raise TrailError("Trail is closed; no further records may be appended.")
         record = {
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "event": event,
@@ -177,25 +192,58 @@ class AuditTrail:
         }
         body = json.dumps(record, sort_keys=True, ensure_ascii=False)
         mac = hmac.new(self._key, body.encode("utf-8"), hashlib.sha256).hexdigest()
-        if self._closed:
-            raise TrailError("Trail is closed; no further records may be appended.")
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"record": record, "mac": mac}, sort_keys=True, ensure_ascii=False) + "\n")
+        line = json.dumps({"record": record, "mac": mac}, sort_keys=True, ensure_ascii=False)
+        return line, mac
+
+    def _write_entry(self, line: str, mac: str) -> None:
+        payload = (line + "\n").encode("utf-8")
+        attempted = False
+        try:
+            with self.path.open("ab", buffering=0) as fh:
+                if fh.seek(0, os.SEEK_END) != self._committed_bytes:
+                    raise TrailError("Audit trail size differs from the last complete record.")
+                attempted = True
+                if fh.write(payload) != len(payload):
+                    raise OSError("Short audit trail write.")
+                fh.flush()
+        except OSError:
+            if attempted:
+                self._restore_tail(payload)
+            raise
+        self._committed_bytes += len(payload)
         self._prev = mac
         self._count += 1
+
+    def _restore_tail(self, payload: bytes) -> None:
+        # Only remove bytes from this failed append. Keep the signed prefix intact.
+        try:
+            with self.path.open("r+b", buffering=0) as fh:
+                tail_size = fh.seek(0, os.SEEK_END) - self._committed_bytes
+                if not 0 <= tail_size <= len(payload):
+                    raise OSError("Unexpected audit trail size during append recovery.")
+                if tail_size:
+                    fh.seek(self._committed_bytes)
+                    if fh.read(tail_size) != payload[:tail_size]:
+                        raise OSError("Unexpected bytes after the audit trail prefix.")
+                    fh.truncate(self._committed_bytes)
+        except OSError as e:
+            self._append_blocked = "Could not restore the audit trail after an incomplete append; inspect the retained file."
+            raise TrailError(self._append_blocked) from e
+
+    def append(self, event: str, **data) -> None:
+        self._write_entry(*self._signed_entry(event, data))
 
     _closed = False
     _count = 0
 
-    def close(self, status: str) -> str:
-        """Write the final record (with the record count) and return the trail head MAC.
-
-        Print the head in the report: deleting records from the end then no longer matches it,
-        and a trail without a closing record fails verification.
-        """
-        self.append("run_end", status=status, records_before_end=self._count)
+    def close(self, status: str, *, before_write: Callable[[str], None] | None = None) -> str:
+        """Close the trail. Let the CLI write the report with the pending head before committing it."""
+        line, mac = self._signed_entry("run_end", {"status": status, "records_before_end": self._count})
+        if before_write is not None:
+            before_write(mac)
+        self._write_entry(line, mac)
         self._closed = True
-        return self._prev
+        return mac
 
     @property
     def head(self) -> str:

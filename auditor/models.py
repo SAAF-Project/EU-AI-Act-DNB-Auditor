@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 Tier = Literal[
     "prohibited",
@@ -21,12 +21,16 @@ Status = Literal["met", "partially_met", "not_met", "not_evidenced", "not_applic
 
 # ---- model output (structured outputs) -------------------------------------
 
-class ArticleTrigger(BaseModel):
+class ModelOutput(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
+class ArticleTrigger(ModelOutput):
     article: str
     trigger_quote: str
 
 
-class Classification(BaseModel):
+class Classification(ModelOutput):
     tiers: list[Tier]
     annex_iii_area: str
     art_6_3_carve_out_applies: bool
@@ -42,7 +46,7 @@ class Classification(BaseModel):
     evidence_indicates_third_party_provider: bool
 
 
-class CriterionAssessment(BaseModel):
+class CriterionAssessment(ModelOutput):
     criterion_id: str
     status: ModelStatus
     evidence_quotes: list[str]
@@ -50,7 +54,7 @@ class CriterionAssessment(BaseModel):
     recommendation: str
 
 
-class Assessment(BaseModel):
+class Assessment(ModelOutput):
     assessments: list[CriterionAssessment]
 
 
@@ -65,5 +69,7 @@ class VerifiedCriterion(BaseModel):
     evidence_quotes: list[str]
     gap: str
     recommendation: str
-    verifier_notes: list[str] = []
-    applies_from: str = ""   # ISO date the obligation applies from; "" = unknown / not applicable
+    verifier_notes: list[str] = Field(default_factory=list)
+    applies_from: str = ""   # ISO date the obligation applies from; "" for pipeline integrity checks
+    verification_status: str = ""
+    evidence_sources: dict[str, list[str]] = Field(default_factory=dict)

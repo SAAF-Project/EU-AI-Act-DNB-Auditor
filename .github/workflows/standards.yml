@@ -1,0 +1,56 @@
+name: SAAF standards
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  standards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TARGET_SHA: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.head.sha }}
+      CHECKER_SHA: c1f544c2ade7bf8449dc5c1c0a9f76dcf467f52e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TARGET_SHA }}
+          path: contribution
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: SAAF-Project/Compliance-Report-Generator
+          ref: ${{ env.CHECKER_SHA }}
+          path: standards-tool
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check SAAF standards on the checked-out revision
+        run: |
+          if [[ ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ||
+                "$(git -C contribution rev-parse HEAD)" != "$TARGET_SHA" ||
+                "$(git -C standards-tool rev-parse HEAD)" != "$CHECKER_SHA" ]]; then
+            echo "Standards checkout revisions do not match the event and checker pins." >&2
+            exit 2
+          fi
+          printf 'Assessing EU Auditor revision %s with checker %s\n' "$TARGET_SHA" "$CHECKER_SHA"
+          python -I - <<'PY'
+          import hashlib
+          import importlib.util
+          from pathlib import Path
+
+          script = Path("standards-tool/scripts/check_standards.py")
+          expected = "f9dff6d96b6af22814b435a90e8ebb0e88b5666d6033f264a33dbc30bb0a7998"
+          if hashlib.sha256(script.read_bytes()).hexdigest() != expected:
+              raise SystemExit("Standards checker SHA-256 does not match the reviewed public file.")
+          spec = importlib.util.spec_from_file_location("check_standards", script)
+          checker = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(checker)
+          checker.ROOT = Path("contribution").resolve()
+          raise SystemExit(checker.main())
+          PY
