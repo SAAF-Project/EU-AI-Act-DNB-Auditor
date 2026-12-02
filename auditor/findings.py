@@ -83,7 +83,10 @@ def build_findings(criteria: list[VerifiedCriterion], owner: str, audit_date: da
             "owner": owner or "To be assigned",
             "status": "Open",
             "ai_assisted": True,
-            "evidence_references": [f"quote: {q}" for q in c.evidence_quotes][:5],
+            "evidence_references": [
+                f'{", ".join(c.evidence_sources[q])}: {q}' if c.evidence_sources.get(q) else f"quote: {q}"
+                for q in c.evidence_quotes[:5]
+            ],
         }
         out.append(finding)
     for f in out:

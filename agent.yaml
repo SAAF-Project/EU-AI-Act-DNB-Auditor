@@ -4,6 +4,14 @@ island: monitoring
 maturity: building   # building | ready | tested | improving
 category: "Compliance - AI regulation"
 language: Python
+entrypoint: "python -m auditor"
+runtime:
+  python: "3.12"
+  requirements: requirements.txt
+  constraints: requirements-lock.txt
+  test_requirements: requirements-dev.txt
+  test_constraints: requirements-dev-lock.txt
+  verification: "GitHub Actions test job; offline fixtures, native SDK mock transport and a prompt-only CLI run"
 depends_on: []
 tags: [EU-AI-Act, DNB, SAFEST, GDPR, DORA, financial-sector, AI-governance, anthropic]
 open_slots: 2
@@ -24,13 +32,13 @@ mandate:
     - action: mark_compliant
       rationale: The best possible result is "no gaps detected - requires auditor review"; only an auditor concludes.
     - action: default_verdict_on_failure
-      rationale: A failed, refused or truncated model call stops the run instead of producing a result.
+      rationale: A failed, refused, incomplete or invalid native response stops the run. Unresolved assessment coverage is inconclusive.
     - action: modify_source_data
       rationale: Evidence documents are hashed into the trail and must stay unchanged.
     - action: overwrite_previous_run
       rationale: Each run writes to a fresh directory; earlier work papers and trails are never replaced.
   trusted_inputs: [system_manifest, criteria_catalogue, finding_schema]   # evidence documents are read but untrusted
-  max_runtime_minutes: 20
+  max_runtime_minutes: 20   # planning budget; no end-to-end timeout is enforced
   human_approval_required_for: [using any finding or the overall result, marking a regulatory reference as verified]
   evidence_policy: cite_only_given_context
   sharing: standard_is_shared_mandate_is_private
