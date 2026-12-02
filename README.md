@@ -118,6 +118,8 @@ The `test` job checks the installed runtime set and its exact pins, scans those 
 
 For a pull request, the `test` job records and checks GitHub's tested merge revision and its base and contribution parents. The separate SAAF standards job checks the contribution revision against shared repository conventions. It reports outstanding licence and CODEOWNERS requirements. Customs examines changed prompt and agent files in its configured scope using policy from the base commit. These checks cover repository conventions and selected contribution patterns. Auditor sign-off, model behaviour, and legal compliance remain outside their scope.
 
+[Customs settings](customs.toml) extend the default scan to GitHub Actions workflows and the scanner settings themselves. A workflow-only update is inspected, and Customs flags control changes for code-owner review.
+
 ## Observability
 
 - **`trail.jsonl`** is an append-only, HMAC-chained log of every run, including failed runs. It records:

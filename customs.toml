@@ -1,0 +1,2 @@
+# Extend the default scan to changes that affect the contribution checks.
+extra_include = [".github/workflows/*.yml", ".github/workflows/*.yaml", "customs.toml"]
