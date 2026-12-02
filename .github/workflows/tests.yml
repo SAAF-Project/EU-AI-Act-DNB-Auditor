@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TARGET_SHA: ${{ github.sha }}
-      PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -28,16 +28,23 @@ jobs:
             exit 2
           fi
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            base_ref="refs/heads/$PR_BASE_REF"
             parents="$(git cat-file commit HEAD | sed -n '/^$/q; s/^parent //p')"
             if [[ ! "$GITHUB_REF" =~ ^refs/pull/[0-9]+/merge$ ||
-                  ! "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ||
-                  ! "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ||
-                  "$parents" != "$PR_BASE_SHA"$'\n'"$PR_HEAD_SHA" ]]; then
-              echo "Test merge parents do not match the event base and head." >&2
+                  ! "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+                  ! git check-ref-format "$base_ref"; then
+              echo "The test checkout is not an identified pull request merge." >&2
+              exit 2
+            fi
+            # The event's base SHA can predate the base of GitHub's merge ref.
+            base_sha="$(git ls-remote --exit-code origin "$base_ref" | cut -f1)"
+            if [[ ! "$base_sha" =~ ^[0-9a-f]{40}$ ||
+                  "$parents" != "$base_sha"$'\n'"$PR_HEAD_SHA" ]]; then
+              echo "Test merge parents do not match the current base and event head." >&2
               exit 2
             fi
             printf 'Testing pull request merge %s, base %s, contribution %s, tree %s\n' \
-              "$TARGET_SHA" "$PR_BASE_SHA" "$PR_HEAD_SHA" "$(git rev-parse HEAD^{tree})"
+              "$TARGET_SHA" "$base_sha" "$PR_HEAD_SHA" "$(git rev-parse HEAD^{tree})"
           elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
             printf 'Testing pushed revision %s, tree %s\n' "$TARGET_SHA" "$(git rev-parse HEAD^{tree})"
           else
