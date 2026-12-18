@@ -1,16 +1,6 @@
-This MIT licence covers Mathijs Schouten’s original contributions to the
-software and associated documentation in EU-AI-Act-DNB-Auditor as present at
-the revision below, to the extent he holds the rights. Other authors retain
-their rights. Existing licences and third-party notices continue to apply.
-
-Source revision: c0c0f56c538d69a94b71f6c45f4095190c4c6a4e
-
-The referenced regulatory and supervisory publications remain subject to
-their own terms.
-
 MIT License
 
-Copyright (c) 2026 Mathijs Schouten
+Copyright (c) 2026 Mathijs Schouten (original contributions only, see NOTICE.md)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
